@@ -1,0 +1,74 @@
+# ============================================================================
+# dsh-haoce-auto —— DSH bundle patch
+# ============================================================================
+# 插件挂载声明：DSH 启动时把本插件插进 profile 的配置树。
+#
+# 安装：
+#   dsh plugin --profile desktop add "link:<你的插件目录>\dsh-haoce-auto"
+# 然后在 ~/.dsh/profiles/desktop/package.json 的 dsh.profile.bundles 里
+# 加上 "dsh-haoce-auto"，重启 DSH 生效。
+#
+# ⚠️ `name:` 必须与安装后的包名完全一致。
+# ============================================================================
+
+- insert:
+    - id: dsh-haoce-auto
+      name: dsh-haoce-auto
+      config:
+        enabled: true
+        # 好策账号（手机号 + 密码）。留空则每次调用时传
+        phone: ''
+        password: ''
+        # Python 解释器路径。留空自动探测（优先 DSH 运行时）
+        pythonPath: ''
+        # 默认动作：list（只列书，不刷）/ read / tasks / all
+        # 刚装建议留 list，确认能看到书了再改
+        defaultAction: list
+        # 每章模拟阅读秒数
+        durationPerChapter: 120
+        # 请求最小间隔（秒），别调太小，容易触发平台限流
+        minInterval: 3
+        # LLM 后端（讨论/摘抄/报告要用）：workbuddy / openai / ollama / none
+        # workbuddy = 走 WorkBuddy 订阅额度（腾讯 copilot 网关），
+        #             不用单独买 key，只需 ~/.dsh/dsh-workbuddy/credentials.json 里有 token。
+        #             这是最省事的组合，实测可用。
+        # openai    = 任何 OpenAI 兼容 /chat/completions 接口，要配 baseUrl + apiKey：
+        #               DeepSeek → https://api.deepseek.com/v1 + deepseek-chat
+        #               通义千问 → https://dashscope.aliyuncs.com/compatible-mode/v1 + qwen-plus
+        llmBackend: workbuddy
+        llmModel: deepseek-v4.1-flash
+        llmBaseUrl: ''
+        llmApiKey: ''
+        # TTS 后端（朗读要用）：api / qwen / none
+        ttsBackend: none
+        ttsApiKey: ''
+        ttsBaseUrl: ''
+        ttsModelPath: ''
+        # ffmpeg 路径，留空自动找
+        ffmpegPath: ''
+        # 整轮超时（毫秒）
+        timeoutMs: 3600000
+        # 日志目录，留空用 python/logs
+        logDir: ''
+        # ---- 考试模块 ----
+        # 题库路径。留空用 python/exam_bank.json
+        bankPath: ''
+        # 题库匹配置信度门槛：high / mid / low，默认 mid
+        # high=只写完全确定；mid=允许按选项文本重映射；low=连只有字母的也写
+        minConfidence: mid
+        # 设备标识。好策单设备登录，留空用内置默认值。
+        # token 会缓存到 python/exam_session.json，30 分钟内不重复登录以免踢掉手机端
+        deviceId: ''
+        # 交卷开关。默认 false —— 交卷权归人，插件只答不交。
+        # 要交卷必须工具入参也显式传 allowSubmit=true，两处都开才会真交
+        allowSubmit: false
+        # 人脸图片路径（可选）。不填就只调 face_compare 上报，不传原图
+        faceImage: ''
+        # ---- 定位注入（action=location）----
+        # 预设落点：见 python/geo.py 的 PRESETS（默认只有示例点，自己按实际考场增改）
+        locationPreset: 示例点
+        # 手填经纬度（WGS84）。留空则用预设；填了会覆盖预设坐标
+        locationLat: ''
+        locationLng: ''
+        # 上报坐标系：gcj（与 App 实际报文口径一致，默认）/ wgs
+        locationCoord: gcj

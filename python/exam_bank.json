@@ -1,0 +1,175 @@
+{
+ "version": 1,
+ "source": "2018年12月CET4第二套 / 好策 paper 7194（演示用示例卷）",
+ "note": "这是公开示例题库，只有示例卷的条目。真实考试的题库请自己用 haoce_exam(action=export) 从已交卷的卷子导出，或用 haoce_bank 的格式自行整理。answer 存选项文本不存字母；options 用于验证选项是否被重排。",
+ "entries": [
+  {
+   "uuid": "2025112400378",
+   "stem": "Question - 2",
+   "section": "Part II Listening Comprehension",
+   "answer": "He was collecting building materials.",
+   "options": {
+    "A": "He was collecting building materials.",
+    "B": "He moved into his neighbor’s old house.",
+    "C": "He once served in a fire department.",
+    "D": "He suffered a fatal injury in an accident."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400379",
+   "stem": "Question - 3",
+   "section": "Part II Listening Comprehension",
+   "answer": "Change British people’s negative view of maths.",
+   "options": {
+    "A": "Improve the maths skills of high school teachers.",
+    "B": "Help British people understand their paychecks.",
+    "C": "Launch a campaign to promote maths teaching.",
+    "D": "Change British people’s negative view of maths."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400383",
+   "stem": "Question - 7",
+   "section": "Part II Listening Comprehension",
+   "answer": "They rarely recognised him.",
+   "options": {
+    "A": "They enjoyed his company.",
+    "B": "They were surprised to see him.",
+    "C": "They rarely recognised him.",
+    "D": "They liked him in his uniform."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400386",
+   "stem": "Question - 10",
+   "section": "Part II Listening Comprehension",
+   "answer": "They all come from Romania.",
+   "options": {
+    "A": "They are imported from Germany.",
+    "B": "They all come from Romania.",
+    "C": "They come from all over the continent.",
+    "D": "They are from her hometown."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400387",
+   "stem": "Question - 11",
+   "section": "Part II Listening Comprehension",
+   "answer": "All across Europe.",
+   "options": {
+    "A": "Mostly in Bucharest.",
+    "B": "All across Europe.",
+    "C": "Throughout the world.",
+    "D": "In Romania only."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400388",
+   "stem": "Question - 12",
+   "section": "Part II Listening Comprehension",
+   "answer": "Try out a new restaurant together in town.",
+   "options": {
+    "A": "Try out a new restaurant together in town.",
+    "B": "Go with him to choose a pearl for Susan.",
+    "C": "Go to a concert with him and his girlfriend.",
+    "D": "Attend the opening of a local restaurant."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400390",
+   "stem": "Question - 14",
+   "section": "Part II Listening Comprehension",
+   "answer": "They go to eat at different stylish restaurants.",
+   "options": {
+    "A": "They design a special set of menus for themselves.",
+    "B": "They treat themselves to various entertainments.",
+    "C": "They participate in a variety of social events.",
+    "D": "They go to eat at different stylish restaurants."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400392",
+   "stem": "Question - 16",
+   "section": "Part II Listening Comprehension",
+   "answer": "Exposing them to vegetables repeatedly.",
+   "options": {
+    "A": "Explaining the benefits of eating vegetables to them.",
+    "B": "Improving the taste of vegetable dishes for them.",
+    "C": "Rewarding them for eating vegetables.",
+    "D": "Exposing them to vegetables repeatedly."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400394",
+   "stem": "Question - 18",
+   "section": "Part II Listening Comprehension",
+   "answer": "Children’s eating habits can be changed.",
+   "options": {
+    "A": "Children’s choices of food vary greatly.",
+    "B": "Vegetables differ in their nutritional value.",
+    "C": "Children’s eating habits can be changed.",
+    "D": "Parents watch closely what children eat."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400396",
+   "stem": "Question - 20",
+   "section": "Part II Listening Comprehension",
+   "answer": "It is costly to bring back.",
+   "options": {
+    "A": "It is damaged by radiation.",
+    "B": "It is risky to destroy.",
+    "C": "It is of no use on Earth.",
+    "D": "It is costly to bring back."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400400",
+   "stem": "Question - 24",
+   "section": "Part II Listening Comprehension",
+   "answer": "It requires no reply.",
+   "options": {
+    "A": "It is mostly junk.",
+    "B": "It causes no concern.",
+    "C": "It is to be passed on.",
+    "D": "It requires no reply."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  },
+  {
+   "uuid": "2025112400401",
+   "stem": "Question - 25",
+   "section": "Part II Listening Comprehension",
+   "answer": "Make it as short as possible.",
+   "options": {
+    "A": "Avoid using capitals for emphasis.",
+    "B": "Adopt an informal style of writing.",
+    "C": "Use simple and clear language.",
+    "D": "Make it as short as possible."
+   },
+   "source": "web_std_201812_cet4_set2",
+   "verified": false
+  }
+ ]
+}

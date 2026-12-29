@@ -1,0 +1,37 @@
+{
+  "name": "dsh-haoce-auto",
+  "version": "1.3.0",
+  "description": "好策（haoce.com）阅读任务 + 考试自动化：模拟阅读上报、讨论、摘抄、读书报告、朗读配音；考试全流程（签承诺/人脸/开考/按题库答题）。基于社区 HAOCE 逆向项目封装为 DSH 插件，JSON 进 JSON 出，无交互。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "haoce",
+    "好策",
+    "刷书",
+    "阅读",
+    "自动化"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "python",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT"
+}

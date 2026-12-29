@@ -1,0 +1,38 @@
+# 运行期产物，不入库
+python/logs/
+python/__pycache__/
+python/**/__pycache__/
+gui/__pycache__/
+*.pyc
+*.pyo
+
+# 考试会话缓存：里面有明文 access_token，绝对不要提交
+python/exam_session.json
+python/exam_session.json.lock
+
+# 本地账号 / 偏好 / 定位 / 守护状态（都可能是个人信息，别提交）
+gui/accounts.json
+gui/accounts.json.bak*
+gui/room_prefs.json
+gui/room_prefs.json.bak*
+gui/acct_loc.json
+gui/autostart_guard.json
+gui/guard_done.json
+
+# 答题/读取任务草稿、日志
+python/read_task.json
+python/run_read.json
+python/run_tasks.json
+python/run_wb.json
+python/read_out.log
+python/read_err.log
+python/*.log
+python/fix_*.json
+
+# 人脸图、临时截图
+python/face*.jpg
+python/*.png
+gui/*.png
+
+node_modules/
+.DS_Store
