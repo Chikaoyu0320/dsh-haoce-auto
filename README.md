@@ -1,14 +1,21 @@
 # dsh-haoce-auto
 
-好策（haoce.com）阅读任务 + 考试自动化。把社区那个 Python 逆向项目包成了 DSH 插件，JSON 进 JSON 出，不弹交互、不用手点。
+`dsh-haoce-auto` 是面向好策（haoce.com）的 DeepSeek Harness（DSH）插件，支持阅读任务管理、考试状态查询和题库维护。开发者可通过 DSH 调用工具，也可使用基于 tkinter 的桌面控制台管理账号、查看考场信息和跟踪任务进度。
+
+插件基于社区 HAOCE 项目开发。`lib/index.js` 在 DSH 中注册 5 个工具，通过标准输入将 JSON 参数传给 Python 子进程，并将执行结果以结构化数据返回给调用方。
+
+**首次使用**　请先查看[环境依赖](#环境依赖)和[安装说明](#安装)，完成[账号配置](#配置)后，使用 `haoce_books` 核对书单和任务进度。
 
 > **开源版说明**
-> - 本仓库只含**代码**。账号 / 密码 / token / 考试记录 / 客户资料一律没有入库，也**不要**往这里放。
-> - `python/geo.py` 的 `PRESETS` 只带一个**示例坐标**；真实考场位置、考试 swagger 之外的私有数据都要你自己填。
-> - `python/exam_bank.json` 只有 12 条**公开示例题**（2018-12 四级第二套）。真实考试的题库请用 `haoce_exam {action:"export"}` 从你自己已交卷的卷子里导出，或按格式自己整理。
-> - 默认 `deviceId` 是占位符 `000000000000000`；用自己的手机 deviceId（配置项 `deviceId` 或环境变量 `HAOCE_DEVICE_ID`）。
-> - `python/exam_session.json`、`gui/accounts.json` 等已在 `.gitignore` 里，永远不要提交。
+> - 仓库提供源码和公开示例。请勿提交账号、密码、访问令牌、考试记录或其他个人资料。
+> - `python/geo.py` 中的 `PRESETS` 仅包含示例坐标。真实考场位置及考试 Swagger 文档之外的私有数据需由使用者自行提供。
+> - `python/exam_bank.json` 仅包含 12 条公开示例题（2018-12 四级第二套）。个人题库可通过 `haoce_exam {action:"export"}` 从本人已交卷的试卷中导出，或按示例格式整理。
+> - 默认 `deviceId` 为占位符 `000000000000000`。请通过配置项 `deviceId` 或环境变量 `HAOCE_DEVICE_ID` 指定本人设备的标识。
+> - `python/exam_session.json`、`gui/accounts.json` 等本地文件已列入 `.gitignore`，请勿提交。
 
+## 插件工具
+
+阅读模块提供书单查询、任务执行和环境检查。考试模块提供考场操作和题库管理。
 
 ```
 阅读侧：
@@ -21,61 +28,61 @@
   haoce_bank     题库管理：查看 / 对答案查缺 / 从已交卷考试反导出
 ```
 
-**交卷权归人**：`haoce_exam` 的 `submit` 动作默认直接拒绝，必须显式传 `allowSubmit=true` 才执行。插件只答不交。
+**状态查询与交卷权限**　`haoce_exam` 的 `status` 操作只查询状态，不会启动考试。查询结果无法确认计时或交卷资格时，插件会明确提示。交卷由使用者决定。通过 DSH 调用 `submit` 时，插件配置和本次调用均须明确启用 `allowSubmit=true`。
 
-## 能刷什么
+## 阅读任务
 
-| 任务 | 平台 tag | 数量上限 | 需要什么 | 说明 |
+下表列出各类任务的平台标识、数量要求和依赖服务。具体数量以课程要求为准。
+
+| 任务 | 平台 tag | 任务数量 | 依赖服务 | 说明 |
 |---|---|---|---|---|
-| 模拟阅读 | — | 跑一次即可 | 无 | 上报章节进度，整本读完就是 100% |
-| 讨论 | 0 | **1 帖**（回复 3 条） | LLM | 生成主题帖 + 回复，引用真实原文 |
-| 朗读 | 3 | **3 段，平台硬限制** | TTS | 合成语音上传 MP3，超了报 7054 |
-| 报告 | 5 | **1 篇，平台硬限制** | LLM | 读书报告，超了报 7055 |
-| 摘抄 | 6 | **10 条** | LLM | 原文摘抄 + 赏析点评 |
+| 模拟阅读 | — | 执行一次 | 无 | 按章节上报阅读进度，全部章节完成后进度为 100% |
+| 讨论 | 0 | **1 帖**（回复 3 条） | LLM | 引用书籍原文生成主题帖和回复 |
+| 朗读 | 3 | **3 段** | TTS | 合成并上传 MP3 音频，超出限制时返回 7054 |
+| 报告 | 5 | **1 篇** | LLM | 生成读书报告，重复提交时返回 7055 |
+| 摘抄 | 6 | **10 条** | LLM | 摘录原文并生成赏析 |
 
-核心是复刻了 App 的 `doViewV2` 上报签名（MD5），进度才会被服务端认。
+阅读进度上报使用与 App 一致的 `doViewV2` 签名机制（MD5）。
 
-## ⚠️ 数量规则：别刷过头
+### 提交数量与平台限制
 
-**这是最容易做错的地方。**
+建议按课程要求提交。平台接收额外记录，并不意味着完成度或最终成绩会提高。
 
-平台只按前 N 条算分，超出的部分不进成绩：
+以下数量和错误提示来自项目测试记录。
 
-- **摘抄**：要求 10 条就交 10 条。实测刷到 20 条，分数一栏没变。
-- **讨论**：要求 1 帖就交 1 帖。多发不增完成度，只在均分上有点用。
-- **回复**：要求 3 条就交 3 条。
-- **朗读**：固定 3 段，第 4 次上传直接报 `7054 已超上传次数`。
-- **报告**：只能 1 篇，第 2 次报 `7055 您已经提交过了`。
-- **阅读进度**：模拟阅读跑一次读满全部章节就是 100%，不用重复跑。
+- **摘抄**：一次测试中，提交数量从 10 条增加到 20 条后，成绩栏未发生变化。
+- **讨论**：要求为 1 帖时，增加发帖数量未提高完成度，但可能影响平均分。
+- **回复**：按要求提交 3 条。
+- **朗读**：限 3 段，第 4 次上传返回 `7054 已超上传次数`。
+- **报告**：限 1 篇，第 2 次提交返回 `7055 您已经提交过了`。
+- **阅读进度**：全部章节完成后，进度为 100%，无需重复执行。
 
-### 要提分怎么办
+### 重新提交与数据删除
 
-**不是加数量，是换掉低分的那几条。**
+**重新提交会删除原有记录。** 以下示例会删除本人时长最短的 3 条朗读，再生成并提交新的音频。
 
 ```json
 { "action": "tasks", "redoBelow": 3, "redoTag": "3" }
 ```
 
-这会把你自己「最短的 3 条朗读」删掉，然后重新生成提交。
-删除会释放名额，所以删完还能补回来。
+删除后，相应的提交名额会释放。
 
-`forceExtra` 参数默认是 0，意思是**绝不超额**。留着它只是为了保留能力，
-正常刷书不要传。
+`forceExtra` 默认为 0，表示不额外提交。常规使用时可省略此参数。
 
-## LLM 后端怎么选
+## 文本生成服务（LLM）
 
-讨论 / 摘抄 / 报告需要 LLM 生成内容。四选一：
+讨论、摘抄和报告使用大语言模型生成文本。可根据订阅额度、接口配置或本地算力选择后端。
 
-| 后端 | 花什么 | 要配什么 | 说明 |
+| 后端 | 费用或资源 | 配置要求 | 说明 |
 |---|---|---|---|
-| `workbuddy` | WorkBuddy 订阅额度 | 无（自动读 token） | **默认，开箱可用** |
+| `workbuddy` | WorkBuddy 订阅额度 | 无（自动读 token） | **默认后端** |
 | `openai` | 对应服务商 API 额度 | baseUrl + apiKey | 任何 OpenAI 兼容接口 |
-| `ollama` | 免费（本地算力） | 装 Ollama 下模型 | 7B 模型质量一般 |
-| `none` | — | — | 这三类任务跳过 |
+| `ollama` | 免费（本地算力） | 安装 Ollama 并下载模型 | 7B 模型质量一般 |
+| `none` | — | — | 跳过上述三类任务 |
 
 ### workbuddy（默认）
 
-走腾讯 copilot 网关，地址写死在 `api/wb_llm.py`：
+`api/wb_llm.py` 中定义了腾讯 Copilot 网关地址。以下为接口、凭据来源和模型配置。
 
 ```
 https://copilot.tencent.com/v2/chat/completions
@@ -83,11 +90,11 @@ https://copilot.tencent.com/v2/chat/completions
 模型：deepseek-v4.1-flash
 ```
 
-消耗 WorkBuddy 订阅额度，不用单独买 key。实测可用。
+调用会消耗 WorkBuddy 订阅额度，无需单独购买 API 密钥。
 
 ### openai
 
-标准 OpenAI `/chat/completions` 协议，接哪家都行，要自己配三个值：
+该后端使用 OpenAI 兼容的 `/chat/completions` 接口。需配置接口地址、模型名称和 API 密钥。
 
 | 服务商 | baseUrl | model |
 |---|---|---|
@@ -98,39 +105,41 @@ https://copilot.tencent.com/v2/chat/completions
 
 `llmApiKey` 填对应服务商的 key（通常 `sk-` 开头）。
 
-## TTS 后端怎么选
+## 语音合成服务（TTS）
 
-朗读任务需要 TTS 合成音频。四种：
+朗读任务通过 TTS 将文本转换为音频。选择 `none` 时跳过朗读任务。
 
-| 后端 | 花什么 | 要配什么 | 说明 |
+| 后端 | 费用或资源 | 配置要求 | 说明 |
 |---|---|---|---|
 | `edge` | 免费 | 无 | **默认**，微软 edge-tts，音色自然 |
 | `api` | 按量付费 | baseUrl + apiKey | OpenAI 兼容 TTS 接口 |
 | `qwen` | 免费 | 4GB+ 显存 | 本地 Qwen3-TTS，加载慢 |
-| `none` | — | — | 朗读任务跳过 |
+| `none` | — | — | 跳过朗读任务 |
 
-音色默认 `en-US-EmmaNeural`（微软标签带 **Clear**，朗读分最高），
-语速 `-5%`。可选其他：`en-US-AriaNeural`、`en-US-AvaNeural`、`en-US-JennyNeural`。
+默认音色为 `en-US-EmmaNeural`（微软标签 **Clear**），语速为 `-5%`。该音色在作者的对比测试中得分最高。
+其他可选音色包括 `en-US-AriaNeural`、`en-US-AvaNeural` 和 `en-US-JennyNeural`。
 
 ## 安装
+
+以下步骤以 Windows 环境下的 DSH `desktop` 配置为例。
 
 ```bat
 dsh plugin --profile desktop add "link:<你的目录>\dsh-haoce-auto"
 ```
 
-然后 `~/.dsh/profiles/desktop/package.json`：
+在 `~/.dsh/profiles/desktop/package.json` 中添加以下配置。
 
 - `dependencies` 加 `"dsh-haoce-auto": "link:<你的目录>/dsh-haoce-auto"`
 - `dsh.profile.bundles` 加 `"dsh-haoce-auto"`
 
-**还要在 `node_modules` 里建链接**，否则 DSH 加载不到（这个坑踩过）：
+在 `node_modules` 中创建目录链接，供 DSH 加载本地插件。
 
 ```bat
 cd C:\Users\<用户名>\.dsh\profiles\desktop\node_modules
 mklink /J dsh-haoce-auto <你的目录>\dsh-haoce-auto
 ```
 
-重启 DSH 生效。三个工具会出现在工具列表：`haoce_books` / `haoce_run` / `haoce_status`。
+重启 DSH 后，检查工具列表中是否包含 `haoce_books`、`haoce_run`、`haoce_status`、`haoce_exam` 和 `haoce_bank`。
 
 
 ## 环境依赖
@@ -144,38 +153,38 @@ mklink /J dsh-haoce-auto <你的目录>\dsh-haoce-auto
 
 ## 配置
 
-账号填插件配置里，或者每次调用时传：
+账号信息可通过插件配置提供，也可在每次调用时单独传入。
 
 ```json
 { "phone": "手机号", "password": "密码" }
 ```
 
-**默认 `defaultAction: list`**——刚装完只列书，不会动数据。确认能看到自己的书了再改。
+默认配置为 `defaultAction: list`，仅查询书单。建议先核对书单，再执行阅读任务。
 
-LLM（讨论/摘抄/报告要用）：
+以下示例为讨论、摘抄和报告配置文本生成服务。
 
 ```json
 { "llmBackend": "openai", "llmModel": "deepseek-chat",
   "llmBaseUrl": "https://api.deepseek.com/v1", "llmApiKey": "sk-xxx" }
 ```
 
-任何 OpenAI 兼容接口都行（DeepSeek、智谱、月之暗面、本地 Ollama 的兼容端口）。不想配就 `none`，那三类任务会被跳过，只跑模拟阅读。
+可使用 DeepSeek、智谱、月之暗面或本地 Ollama 提供的 OpenAI 兼容接口。将 `llmBackend` 设为 `none` 时，插件跳过讨论、摘抄和报告。
 
 ## 用法
 
-先看有哪些书、各剩多少：
+查询书单及各项任务的剩余数量。
 
 ```
 haoce_books
 ```
 
-刷之前先看计划，不动数据：
+预览执行计划。启用 `dryRun` 时不会提交阅读任务。
 
 ```
 haoce_run { "action": "all", "dryRun": true }
 ```
 
-真刷：
+以下调用会实际执行任务，请根据目标书籍和任务类型选择。
 
 ```
 haoce_run { "action": "read" }                                  # 只刷阅读时长
@@ -185,11 +194,13 @@ haoce_run { "action": "read", "book": "活着" }                   # 只刷书�
 haoce_run { "action": "read", "bookId": "123456" }              # 精确指定
 ```
 
-## 踩过的坑
+## 测试记录与常见问题
 
-### 1. 判分标准：学术腔 > 学生口语
+以下记录来自特定样本和运行环境，供排查问题时参考。
 
-**这是最能提分的一条。**
+### 1. 写作文体与评分样本
+
+在以下样本中，采用正式学术英语的文本得分较高。
 
 实测同一本书、同样的题目：
 
@@ -205,7 +216,7 @@ haoce_run { "action": "read", "bookId": "123456" }              # 精确指定
 
 所以要：高级词汇、复杂从句、学术连接词（moreover / nevertheless / consequently）、分析而非叙述个人感受、不用缩写和俚语。
 
-**词数不是唯一因素。** 200 词左右能到 9250，但口语化写 273 词只有 8250。超过 500 词反而掉到 4900。
+**词数与评分并非简单的正相关关系。** 在作者的测试中，约 200 词的样本得分为 9250，273 词的口语化样本得分为 8250，超过 500 词的样本得分为 4900。
 
 ### 2. 朗读音频的字段名是 `time`
 
@@ -225,7 +236,7 @@ fd.append('time', obj.time);              // ← 时长字段叫 time
 
 绕了很久才定位：转 AMR、换安卓 UA、换容器格式全试过，问题从头到尾只是字段名。
 
-### 3. 朗读段落要选整段，别按词数裁剪
+### 3. 完整段落与裁剪片段的对比
 
 实测：裁剪成 53 词的段落，音频 12 秒，分低。
 换成书里 130~170 词的完整段落，音频 45~55 秒，分明显上去。
@@ -249,9 +260,9 @@ session.get("/book/topicDel/18428400", headers={"X-Display": "json",
 但删掉一条就能再传一条；报告限制 1 次（`7055 您已经提交过了`），
 删掉旧报告也能重新提交。所以低分不是死局，可以删了重做。
 
-### 5. 任务超额仍然计分（但报告不行）
+### 5. 超额提交与计分记录
 
-摘抄 10/10 满额后继续提交，平台照收照算分。用 `forceExtra` 控制补录条数。
+另一组测试中，摘抄达到 10/10 后，平台仍接收并评分。现有记录无法确定额外评分是否影响最终成绩。`forceExtra` 用于设置补录条数。
 报告例外：只能有一篇，`tag_5_cnt` 必须为 0 才能提交。
 
 ### 6. 讨论帖每条都要有区分度
@@ -262,7 +273,7 @@ session.get("/book/topicDel/18428400", headers={"X-Display": "json",
 现在 `_variation_hint()` 按序号给不同的切入角度 + 章节切片，
 并在提示词里明确禁止那句套话。生成结果 144~190 词，开头互不相同。
 
-### 7. 中文参数走 stdin 变乱码
+### 7. 标准输入中的中文编码问题
 
 Windows 下 `sys.stdin` 默认 cp936/GBK，UTF-8 的中文被按 GBK 解成乱码，
 `tasks: ["摘抄"]` 会对不上任务名，静默跳过。
@@ -273,21 +284,21 @@ Windows 下 `sys.stdin` 默认 cp936/GBK，UTF-8 的中文被按 GBK 解成乱�
 ### 8. 限流属性名
 
 `api/base.py` 里限流间隔的属性是 `_rate_min_interval`，不是 `default_min_interval`。
-写成后者不会报错，但完全不生效，请求会一路狂奔触发平台限流（错误 113）。
+设置后者不会报错，但无法控制请求间隔。请求过于频繁时可能触发平台限流（错误 113）。
 
-### 9. TTS 的 torch 要延迟导入
+### 9. TTS 模块的依赖加载时机
 
 `api/tts.py` 原来顶部无条件 `import torch` / `qwen_tts` / `soundfile`。
 没装 torch 的环境（比如 DSH 运行时）整个模块一导入就崩，
 连 edge-tts 都用不了。现在这几个只在 `qwen` 本地后端才导入。
 
-### 10. 超时会被连带杀掉
+### 10. 前台超时与子进程退出
 
 长任务用后台进程跑（`Start-Process`），别用前台 shell 等——前台超时会把 python 一起杀掉。
 
-## 综合成绩怎么算
+## 综合成绩计算示例
 
-老师配置权重，实测一本书是：
+各项权重由教师配置。以下示例取自一本书的实际评分设置。
 
 ```
 综合 = 讨论×30% + 朗读×20% + 报告×20% + 摘抄×20% + 阅读进度×10%
@@ -300,31 +311,31 @@ Windows 下 `sys.stdin` 默认 cp936/GBK，UTF-8 的中文被按 GBK 解成乱�
 
 ## 日志
 
-每跑一次落一份到 `python/logs/run-<时间戳>.log`，含 exit code、stdout、stderr。
-密码在日志里是 `***`。
+默认情况下，阅读任务的运行日志保存在 `python/logs/run-<时间戳>.log`。插件记录退出码、预览标志、结果解析状态和 `ok` 值。
+新生成的插件日志不保存完整请求参数、标准输出或标准错误。此变更不影响历史日志。
 
 ## 上游
 
 - 项目：https://github.com/232323523542/haoce
 - 许可：MIT（`LICENSE` 随包保留）
-- 阅读侧本插件只做了两件事：把 `input()` 交互改成 stdin JSON，把结果包成插件工具
+- 阅读模块基于上游项目封装，将 `input()` 交互改为通过标准输入接收 JSON，并通过 DSH 工具返回执行结果。
 
 ## 说明
 
-模拟阅读上报的是「读过」这个事实，讨论/摘抄/报告的内容由 LLM 生成。
-自己对自己负责。
+模拟阅读向平台上报章节的已读状态。讨论、摘抄和报告中的文本由大语言模型生成。
+请自行核对提交内容，并对使用结果负责。
 
 ---
 
 # 考试模块
 
-## 一句话原理
+## 实现概述
 
 用 Python `requests` 直连 `adm.haoce.com` 的考试接口，试卷和答案都是 AES-CBC 密文。
 不模拟点击、不跑 App、不需要虚拟摄像头。考场配置里那些检测项（抓拍、截屏告警、
 悬浮窗检测）都是 App 客户端本地执行的，走 HTTP 直连时那些代码根本不会跑到。
 
-## 接口链路（都是实测挖出来的）
+## 接口调用记录
 
 | 环节 | 接口 | 关键点 |
 |---|---|---|
@@ -337,7 +348,7 @@ Windows 下 `sys.stdin` 默认 cp936/GBK，UTF-8 的中文被按 GBK 解成乱�
 | 答题 | `/api/v2/examAnswer/answer` | AES 加密，`content` 传单字母 |
 | 交卷 | `/api/examAnswer/submit/{paperId}?submitType=selfSubmit` | 有 `submitMinLimit` 分钟门槛 |
 
-## 五个必踩的坑（改代码前先读）
+## 开发与维护注意事项
 
 ### 1. AES 加密要注入时间戳
 `enc()` 会自动加 `currentTimeMillis`，漏了返回 500 系统异常。
@@ -439,7 +450,7 @@ haoce_bank {"action":"export","outPath":"..."}   // 交卷后反导出题库
 | `python/location_rewrite.py` | mitmproxy addon：网络层改写 userLog/save 定位 + AMap regeo 响应 |
 | `python/exam_bank.json` | 12 条**公开示例**题库（真实题库不入库） |
 | `python/listening_std.json` | 示例卷听力答案文本 |
-| `python/exam_session.json` | token 缓存（明文，gitignore，别提交） |
+| `python/exam_session.json` | 会话令牌缓存（明文存储，已加入 Git 忽略列表，请勿提交） |
 | `lib/index.js` | DSH 工具注册：`haoce_exam` / `haoce_bank` |
 
 ## 通用 userLog 上报（action=userlog）
