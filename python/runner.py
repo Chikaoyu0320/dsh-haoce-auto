@@ -115,7 +115,7 @@ def resolve_config(raw):
 
 # ---------- 书籍/任务扫描 ----------
 
-def scan_books(api, cfg):
+def scan_books(api, cfg, failures):
     """列出所有书和每本的任务进度。"""
     books = api.get_book_list() or []
     log("[haoce] 共 {} 本书".format(len(books)))
@@ -127,6 +127,7 @@ def scan_books(api, cfg):
         try:
             d = api.get_book_detail(bid)
         except Exception as e:
+            failures.append(str(bid))
             log("[haoce] {} 详情失败：{}".format(title, str(e)[:80]))
             continue
 
@@ -279,6 +280,12 @@ def build_api(cfg):
     return api
 
 
+def summarize_outcome(done, failed):
+    if failed:
+        return "partial" if done else "failed"
+    return "success" if done else "empty"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stdin-json", action="store_true")
@@ -322,12 +329,17 @@ def main():
     except Exception:
         user = {}
 
-    entries = scan_books(api, cfg)
+    failures = []
+    entries = scan_books(api, cfg, failures)
+    if failures:
+        print(json.dumps({"ok": False, "outcome": "incomplete", "books": entries,
+                          "error": "书单扫描不完整，已停止操作", "failedBookIds": failures}, ensure_ascii=False))
+        return 1
     targets = pick_books(entries, cfg)
 
     # ---- 工具型动作：列出我的提交 / 删一条 / 删了重录 ----
     if cfg["listMine"] or cfg["deleteTopic"] or cfg["redoBelow"]:
-        book = targets[0] if targets else (entries[0] if entries else None)
+        book = targets[0] if targets else None
         if not book:
             print(json.dumps({"ok": False, "error": "没有书"}, ensure_ascii=False))
             return 1
@@ -362,7 +374,10 @@ def main():
                 time.sleep(3)
             acts["redone"] = [v["topicId"] for v in victims]
             # 删完把名额空出来，交给正常流程重交
-            entries = scan_books(api, cfg)
+            entries = scan_books(api, cfg, failures)
+            if failures:
+                print(json.dumps({"ok": False, "outcome": "incomplete", "error": "刷新书单失败，已停止操作"}))
+                return 1
             targets = pick_books(entries, cfg)
 
         if cfg["redoBelow"] or cfg["deleteTopic"] or cfg["listMine"]:
@@ -381,7 +396,7 @@ def main():
         log("[haoce] 没有匹配的书")
         print(json.dumps({
             "ok": True, "user": user, "books": entries, "results": [],
-            "summary": {"books": len(entries), "matched": 0, "done": 0, "failed": 0},
+            "outcome": "empty", "summary": {"books": len(entries), "matched": 0, "done": 0, "failed": 0},
             "log": LOG_LINES,
         }, ensure_ascii=False))
         return 0
@@ -427,7 +442,8 @@ def main():
     log("[runner] 汇总：成功 {} / 失败 {}，共 {} 项".format(done, failed, len(results)))
 
     print(json.dumps({
-        "ok": True, "user": user, "books": entries, "results": results,
+        "ok": True, "outcome": summarize_outcome(done, failed),
+        "user": user, "books": entries, "results": results,
         "summary": {"books": len(entries), "matched": len(targets),
                     "total": len(results), "done": done, "failed": failed},
         "log": LOG_LINES,

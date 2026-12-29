@@ -93,6 +93,7 @@ AMBER    = '#9D5D00'
 PURPLE   = '#5B2DA3'
 
 sys.path.insert(0, PY_DIR)
+from session_store import forget_accounts
 try:
     import geo as geo_mod
 except Exception:
@@ -174,22 +175,25 @@ def run_runner(payload, timeout=300):
                 out_b, err_b = p.communicate(timeout=5)
             except Exception:
                 out_b, err_b = b'', b''
-            return {'ok': False, 'error': f'runner 超时（{timeout} 秒）'}
+            return {'ok': False, 'code': 'OUTCOME_UNKNOWN', 'error': f'runner 超时（{timeout} 秒），请人工核对结果'}
     finally:
         with _CHILD_LOCK:
             _CHILDREN.discard(p)
     out = (out_b or b'').decode('utf-8', 'replace')
-    marker = out.rfind('@@EXAM_RESULT@@')
-    body = out[marker + len('@@EXAM_RESULT@@'):] if marker >= 0 else out
-    for line in reversed([x for x in body.splitlines() if x.strip()]):
-        line = line.strip()
-        if line.startswith('{'):
-            try:
-                return json.loads(line)
-            except Exception:
-                continue
-    return {'ok': False, 'error': 'runner 无有效输出',
-            'stderr': (err_b or b'').decode('utf-8', 'replace')[-400:]}
+    return parse_exam_output(out, payload.get('action'), p.returncode)
+
+
+def parse_exam_output(out, action, exit_code):
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if len(lines) >= 2 and lines[-2] == '@@EXAM_RESULT@@':
+        try:
+            result = json.loads(lines[-1])
+        except ValueError:
+            result = None
+        if (isinstance(result, dict) and type(result.get('ok')) is bool
+                and result.get('action') == action and (not exit_code or not result['ok'])):
+            return result
+    return {'ok': False, 'error': 'runner 结果不完整，请人工核对', 'code': 'PROTOCOL_ERROR'}
 
 
 STEP_DEF = [
@@ -635,6 +639,7 @@ class AccountExamPicker(tk.Toplevel):
             rid = (self.combos.get(ph) or {}).get(lab)
             if rid:
                 if self.app.acct_room.get(ph) != rid:
+                    self.app._invalidate_jobs()
                     changed += 1
                 self.app.acct_room[ph] = str(rid)
         self.app.save_prefs_state()
@@ -787,17 +792,17 @@ class App:
         self.loc = None            # 当前显示里的选点（仅用于刷新 label）
         self.room_loc = {}         # 每个考场各自的选点 {roomId: {lat,lng,inputCoord,preset,force}}
         self.cur_loc = None        # 当前选中考场的选点（room_loc[roomId] 的引用）
+        self.flow_stop = threading.Event()
         self.guard_on = False
-        self.auto_start_var = tk.BooleanVar(value=True)   # 守护检测到到点自动开考
-        self.auto_answer_var = tk.BooleanVar(value=True)  # 自动开考后自动答题（默认开）
+        self.auto_start_var = tk.BooleanVar(value=False)
+        self.auto_answer_var = tk.BooleanVar(value=False)
         self._guard_done = {}      # phone -> True 已全部答完，停止对该账号的请求
         self._guard_stall = {}     # phone -> 连续无进展的轮数（答不动了就收手）
         self.guard_thread = None
         self.guard_stop_evt = threading.Event()
-        self.recover_on = False          # 断线补跑：流程失败的账号放后台继续重试
-        self.recover_thread = None
+        self.flow_running = False
         self.recover_stop_evt = threading.Event()
-        self._pending_recover = {}       # phone -> {'p': payload, 'steps': [...]}
+
         self.running_desc = ''
         self._range_seq = 0
         self.parallel_accts_var = tk.BooleanVar(value=True)   # 多账号是否同时跑（默认开）
@@ -836,11 +841,7 @@ class App:
             if os.path.exists(GUARD_DONE_FILE):
                 rec = json.load(open(GUARD_DONE_FILE, encoding='utf-8'))
                 if rec.get('at', '')[:10] == time.strftime('%Y-%m-%d'):
-                    names = '、'.join(f"{rec.get('names', {}).get(ph, '') or ph}({ph})" for ph in rec.get('wan', []))
-                    self._ensure_status_rows(rec.get('wan', []))
-                    for ph in rec.get('wan', []):
-                        self._set_acct_status(ph, '✅ 已答完 52/52', 100, GREEN)
-                    self.show_done_banner('✅ 全部答完（' + rec.get('at', '')[11:16] + ' 的记录）可以通知客户上号 —— ' + names)
+                    self.show_done_banner('今日有历史守护记录，当前进度请重新查询。', warn=True)
         except Exception:
             pass
 
@@ -852,6 +853,7 @@ class App:
         except Exception:
             pass
         try:
+            self.flow_stop.set()
             self.recover_stop_evt.set()
         except Exception:
             pass
@@ -1025,8 +1027,8 @@ class App:
         auto_row = ttk.Frame(inner); auto_row.pack(fill='x', pady=(8, 0))
         self.guard_btn = ttk.Button(auto_row, text='● 开启守护', command=self.toggle_guard)
         self.guard_btn.pack(side='left', padx=(0, 8))
-        ttk.Checkbutton(auto_row, text='到点自动开考', variable=self.auto_start_var).pack(side='left', padx=(0, 6))
-        ttk.Checkbutton(auto_row, text='开考后自动答题', variable=self.auto_answer_var).pack(side='left', padx=(0, 6))
+        ttk.Checkbutton(auto_row, text='自动开考（状态未确认）', state='disabled', variable=self.auto_start_var).pack(side='left', padx=(0, 6))
+        ttk.Checkbutton(auto_row, text='自动答题', state='disabled', variable=self.auto_answer_var).pack(side='left', padx=(0, 6))
         ttk.Checkbutton(auto_row, text='多账号同时答题', variable=self.parallel_accts_var).pack(side='left')
         loc_row = ttk.Frame(inner); loc_row.pack(fill='x', pady=(10, 0))
         ttk.Button(loc_row, text='📍 地图选点', command=self.choose_location).pack(side='left')
@@ -1359,6 +1361,8 @@ class App:
         if not messagebox.askyesno('删除账号', '确定删除 ' + '、'.join(a['phone'] for a in sel) + '？', parent=self.root):
             return
         phones = {a['phone'] for a in sel}
+        self._invalidate_jobs()
+        self._drop_token_cache(phones)
         self.accounts = [x for x in self.accounts if x['phone'] not in phones]
         save_accounts(self.accounts)
         for ph in phones:
@@ -1372,23 +1376,11 @@ class App:
         self.log('已删除账号 ' + '、'.join(phones), 'warn')
 
     def _drop_token_cache(self, phones):
-        """改密码后顺手清掉这些账号的旧 token 缓存（exam_session.json）。"""
-        try:
-            sess = os.path.join(PY_DIR, 'exam_session.json')
-            if not os.path.exists(sess):
-                return
-            with open(sess, encoding='utf-8') as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return
-            drop = [k for k, v in data.items() if isinstance(v, dict) and str(v.get('phone')) in set(phones)]
-            if drop:
-                for k in drop:
-                    data.pop(k, None)
-                with open(sess, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=1)
-        except Exception:
-            pass
+        path = os.path.join(PY_DIR, 'exam_session.json')
+        if os.path.exists(path) and not forget_accounts(path, phones):
+            messagebox.showwarning('缓存未更新', '无法清除旧会话，请检查缓存文件后再使用该账号。', parent=self.root)
+            return False
+        return True
 
     def edit_pwd(self):
         """给选中的账号改密码（支持多选批量改；也支持没勾选时按「查看账号」）。"""
@@ -1435,6 +1427,7 @@ class App:
                 messagebox.showwarning('没填密码', '请至少填一个账号的新密码。', parent=d)
                 return
             save_accounts(self.accounts)
+            self._invalidate_jobs()
             self._drop_token_cache(changed)
             self.log('已更新密码：' + '、'.join(changed), 'ok')
             d.destroy()
@@ -1487,16 +1480,22 @@ class App:
             while True:
                 item = self.q.get_nowait()
                 kind, desc, val = item[0], item[1], item[2]
+                if len(item) == 4 and isinstance(item[3], threading.Event):
+                    token = item[3]
+                    if token.is_set() or token not in (self.guard_stop_evt, self.flow_stop, self.recover_stop_evt):
+                        continue
+                if kind == 'error' and desc == '流程':
+                    self.flow_running = False
                 if kind == 'tick':
                     self.set_status('执行中：' + desc, ACCENT)
                     self.progress['value'] = val * 100
                     continue
                 if kind == 'flowdone':
-                    self.running = False
+                    self.flow_running = self.running = False
                     any_blocked = any((x.get('result') or {}).get('blocked') for x in (val or []))
                     all_ok = all((x.get('result') or {}).get('ok') for x in (val or [])) and not any_blocked
                     if any_blocked:
-                        self.set_status('已拦截（未到开考时间）', AMBER)
+                        self.set_status('已拦截，请查看详情', AMBER)
                     elif all_ok:
                         self.set_status('完成', GREEN)
                     else:
@@ -1519,6 +1518,11 @@ class App:
                     self._ensure_status_rows(val)
                     for ph in val:
                         self._set_acct_status(ph, '待命', 0, TEXT2)
+                    continue
+                if kind == 'guard_end':
+                    self._guard_phones.discard(desc)
+                    if not self._guard_phones or self._guard_phones.issubset(self._guard_done):
+                        self.toggle_guard()
                     continue
                 if kind == 'guard_done':
                     # 一个账号收工：若所有守护账号都已完成 → 自动停掉守护
@@ -1543,7 +1547,7 @@ class App:
                             pass
                         if stalled:
                             self.log(f'守护自动停止：{"、".join(stalled)} 有题连续 3 轮写不进去（见上），其余账号已答完；请人工检查。', 'warn')
-                            self.show_done_banner(f'⚠ 答完（有异常）：{names} —— {"、".join(stalled)} 有题没写进去，请人工检查；其余可通知上号。', warn=True)
+                            self.show_done_banner(f'已停止，仍有未完成项：{"、".join(stalled)}。请人工核对。', warn=True)
                         else:
                             self.log('守护自动停止：所有账号的题目都已答完。', 'ok')
                             self.show_done_banner(f'✅ 全部答完！可以通知客户上号了 —— {names}')
@@ -1868,6 +1872,7 @@ class App:
             return
         phone = self.view_acct_phone()
         if phone and self.acct_room.get(phone) != str(rid):
+            self._invalidate_jobs()
             self.acct_room[phone] = str(rid)
             self.save_prefs_state()
         p = self.base_payload()
@@ -2115,13 +2120,19 @@ class App:
         total_steps = len(steps)
         parallel = getattr(self, 'parallel_accts_var', None)
         use_parallel = bool(parallel.get()) if parallel is not None else True
-        done_accounts = {'n': 0}
+        self.recover_stop_evt.set()
+        self.flow_stop = stop = threading.Event()
+        self.recover_stop_evt = recovery = threading.Event()
+        finished_steps = 0
         done_lock = threading.Lock()
 
         def run_one(ai, p):
             """一个账号跑完整套步骤，返回它自己的结果列表。"""
+            nonlocal finished_steps
             out = []
             for i, st in enumerate(steps):
+                if stop.is_set():
+                    break
                 payload = dict(p); payload.update(st); payload['action'] = st['action']
                 if st['action'] == 'location':
                     la = self._loc_args(p.get('roomId'), p.get('phone'))
@@ -2134,19 +2145,19 @@ class App:
                     if img:
                         payload['faceImage'] = img
                     payload['faceVerify'] = bool(verify_map.get(p['phone'], False))
+                if stop.is_set():
+                    break
                 try:
                     r = run_runner(payload, timeout=420)
                 except Exception as e:
                     r = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
                 out.append({'phone': p['phone'], 'step': st['desc'], 'action': st['action'], 'result': r})
                 with done_lock:
-                    finished = done_accounts['n']
-                frac = (finished * total_steps + i + 1) / (len(ps) * total_steps)
-                self.q.put(('tick', f'{p["phone"]} {i+1}/{total_steps} {st["desc"]}', frac))
+                    finished_steps += 1
+                    frac = finished_steps / (len(ps) * total_steps)
+                    self.q.put(('tick', f'{p["phone"]} {i+1}/{total_steps} {st["desc"]}', frac, stop))
                 if not r.get('ok') and st['action'] != 'submit':
                     break
-            with done_lock:
-                done_accounts['n'] += 1
             return out
 
         def job():
@@ -2178,130 +2189,55 @@ class App:
             for r in results: all_out.extend(r or [])
             return all_out
 
-        self.running = True
+        self.flow_running = self.running = True
         self.progress['value'] = 0
         self.set_status('执行中…', ACCENT)
-        self._pending_recover = {}
         def worker():
             try:
                 all_out = job()
-                self.q.put(('flowdone', '', all_out))
-                # 流程跑完：失败的账号放进待补跑队列，后台接着重试
-                self._collect_failed_for_recover(ps, steps, all_out)
+                self.q.put(('flowdone', '', all_out, stop))
             except Exception as e:
-                self.q.put(('error', '流程', f'{type(e).__name__}: {e}'))
+                self.q.put(('error', '流程', type(e).__name__, stop))
+                return
+            if not stop.is_set():
+                self._recover_reads(ps, steps, all_out, recovery)
         threading.Thread(target=worker, daemon=True).start()
 
-    # ------------------------------------------------ 断线补跑（失败的账号不丢）
-    def _collect_failed_for_recover(self, ps, steps, results):
-        """流程结束后挑出失败账号：算出它还剩哪些步骤，排队后台补跑。"""
-        if any(s['action'] == 'submit' for s in steps):
-            return  # 含交卷的流程不自动补跑，交卷由人确认
-        by_phone = {}
-        for x in results or []:
-            by_phone.setdefault(x.get('phone'), []).append(x)
-        step_actions = [s['action'] for s in steps]
-        pmap = {p['phone']: p for p in ps}
-        for phone, items in by_phone.items():
-            fail_row = None
-            for x in items:
-                r = x.get('result') or {}
-                if not r.get('ok') and not r.get('blocked') and x.get('action') != 'submit':
-                    fail_row = x
-                    break
-            if not fail_row:
-                continue
-            p = pmap.get(phone)
-            if not p:
-                continue
-            try:
-                start_i = step_actions.index(fail_row.get('action'))
-            except ValueError:
-                start_i = 0
-            remain = steps[start_i:]
-            self._pending_recover[phone] = {'p': dict(p), 'steps': remain}
-        pending = list(self._pending_recover.keys())
-        if pending:
-            self.q.put(('guard', '', f"以下账号有失败步骤，已排队后台补跑：{'、'.join(pending)}（网络恢复后自动续跑）"))
-            self._ensure_recover_thread()
-
-    def _ensure_recover_thread(self):
-        if getattr(self, 'recover_thread', None) and self.recover_thread.is_alive():
-            return
+    def _invalidate_jobs(self):
+        self.recover_stop_evt.set()
+        if not self.flow_stop.is_set():
+            self.flow_stop.set()
+            if getattr(self, 'flow_running', False):
+                self.flow_running = self.running = False
+                self.set_status('已取消，进行中的操作请人工核对', AMBER)
         if self.guard_on:
-            return   # 守护已经在轮询所有账号，不重复起
-        self.recover_stop_evt = threading.Event()
-        self.recover_thread = threading.Thread(target=self._recover_loop, daemon=True)
-        self.recover_thread.start()
+            self.toggle_guard()
 
-    def _recover_loop(self):
-        """后台补跑队列：每轮挑每个失败账号剩余的步骤重试，成功就移除。"""
-        round_i = 0
-        while not self.recover_stop_evt.is_set():
-            wait = 1
-            if self.guard_on:
-                # 守护接手：退出补跑线程，避免同账号被两路调用
-                return
-            if self._pending_recover:
-                round_i += 1
-                wait = min(15 + round_i * 5, 60)   # 越往后等越久，别死磕
-                for phone in list(self._pending_recover.keys()):
-                    if self.recover_stop_evt.is_set() or self.guard_on:
-                        return
-                    jobitem = self._pending_recover.get(phone)
-                    if not jobitem:
-                        continue
-                    p, remain = jobitem['p'], list(jobitem['steps'])
-                    if not p.get('roomId'):
-                        self._pending_recover.pop(phone, None)
-                        continue
-                    done_actions = []
-                    blocked_now = False
-                    for st in remain:
-                        if self.recover_stop_evt.is_set() or self.guard_on:
-                            return
-                        payload = dict(p); payload.update(st); payload['action'] = st['action']
-                        if st['action'] == 'location':
-                            la = self._loc_args(p.get('roomId'), p.get('phone'))
-                            if la:
-                                payload.update(la)
-                        if st['action'] == 'face':
-                            img = self.face_image_by_acct.get(phone, '')
-                            if img:
-                                payload['faceImage'] = img
-                            payload['faceVerify'] = bool(self.face_verify_by_acct.get(phone, False))
-                        try:
-                            r = run_runner(payload, timeout=420)
-                        except Exception as e:
-                            r = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
-                        self.q.put(('guard', '', f'[{phone}] 补跑 {st["desc"]}：{"通过" if r.get("ok") else "失败 " + str(r.get("error") or r.get("msg"))[:80]}'))
-                        if not r.get('ok'):
-                            if r.get('blocked'):
-                                # 被业务规则拦住（未开考/已结束）：整号退出补跑，等下次手动
-                                blocked_now = True
-                            break
-                        done_actions.append(st['action'])
-                        time.sleep(0.3)
-                    remain = [s for s in remain if s['action'] not in done_actions]
-                    if blocked_now:
-                        self._pending_recover.pop(phone, None)
-                        self.q.put(('guard', '', f'[{phone}] 被业务规则拦住，移出补跑队列'))
-                    elif not remain:
-                        self._pending_recover.pop(phone, None)
-                        self.q.put(('guard', '', f'[{phone}] 断线补跑完成'))
-                    else:
-                        self._pending_recover[phone]['steps'] = remain
-                if not self._pending_recover:
-                    self.q.put(('guard', '', '断线补跑队列已清空'))
-                    return
-            self.recover_stop_evt.wait(wait if self._pending_recover else 1)
-            if not self._pending_recover:
-                return
+    def _recover_reads(self, ps, steps, results, stop):
+        # Retry only the failed read once. Never replay later steps.
+        if any(s['action'] not in ('list', 'status', 'select', 'whoami') for s in steps):
+            return
+        pending = [row for row in results
+                   if row.get('action') in ('list', 'status', 'select', 'whoami')
+                   and row['result'].get('networkError') is True
+                   and not row['result'].get('ok') and not row['result'].get('blocked')]
+        if not pending or stop.wait(20):
+            return
+        accounts = {p['phone']: p for p in ps}
+        for row in pending:
+            if stop.is_set():
+                break
+            payload = {**accounts[row['phone']], 'action': row['action'], 'networkRetries': 0}
+            try:
+                result = run_runner(payload, timeout=90)
+            except OSError:
+                result = {'ok': False}
+            msg = '只读查询重试成功' if result.get('ok') else '只读查询重试失败，已停止'
+            self.q.put(('guard', '', msg, stop))
 
-    # ------------------------------------------------ 守护：应对考试中的随机抽检
     def _auto_guard_on_start(self):
         """读 autostart_guard.json：{"enabled": true, "phones": [...]}
-        把 phones 里的账号勾上并把 acct_room 设为该考场 → 自动开启守护（默认开考时间自动开考+自动答题）。"""
+        把 phones 里的账号勾上并把 acct_room 设为该考场 → 自动开启状态查询。"""
         if not os.path.exists(AUTO_GUARD_FILE):
             return
         try:
@@ -2328,8 +2264,6 @@ class App:
             self.save_prefs_state()
         self._update_exam_map_label()
         self.on_view_acct()
-        self.auto_start_var.set(True)
-        self.auto_answer_var.set(True)
         # 先静默拉一次该考场的定位范围（ram_location 需要 location 标志才会续报定位）
         try:
             # 每个账号各自的考场都预取一次范围（后续定位续报要用 room_location[rid].location）
@@ -2344,8 +2278,9 @@ class App:
                 self._fetch_room_range({'phone': a['phone'], 'password': a.get('password', ''), 'roomId': rid}, keep_all=True)
         except Exception as e:
             self.log(f'预取考场范围失败（可忽略，稍后自动重试）：{e}', 'warn')
-        self.log(f'启动自动守护：{len(phones)} 个账号 → 考场 {room or "各自已选"}（到点自动开考 + 开考后自动答题）', 'head')
-        self.root.after(2500, self.toggle_guard)
+        self.log(f'启动自动守护：{len(phones)} 个账号 → 考场 {room or "各自已选"}（只读状态查询）', 'head')
+        if not self.guard_on and not self.running:
+            self.toggle_guard()
 
     def toggle_guard(self):
         if self.guard_on:
@@ -2361,6 +2296,7 @@ class App:
         if self.running:
             self.busy_notice('开启守护')
             return
+        self.recover_stop_evt.set()
         self.guard_on = True
         self._guard_done = {}
         self._guard_stall = {}
@@ -2370,32 +2306,41 @@ class App:
         self.guard_stop_evt = threading.Event()   # 每次新开一个，旧线程的 stop_evt 永不再清
         self.guard_btn.config(text='■ 停止守护')
         self.set_status('守护中', ACCENT)
-        auto_txt = '，到点自动开考（承诺→人脸→开考→答题）' if self.auto_start_var.get() else '（自动开考关闭）'
-        self.log(f'守护已开启（{len(ps)} 个账号）：后台每约 8 秒复查一次考场状态，自动续报定位、人脸、承诺、抓拍与心跳{auto_txt}；题目全部答完即停止对该账号发请求。', 'head')
+        self.log(f'守护已开启（{len(ps)} 个账号）。每轮结束后等待约 8 秒。未确认开考状态时仅查询进度。', 'head')
         self._guard_phones = {p.get('phone') for p in ps if p.get('phone')}
         self._ensure_status_rows([p.get('phone') for p in ps if p.get('phone')])
         # 主线程快照 tkinter 变量（后台线程不可读 Tk 变量）
         self._guard_snap_auto_start = bool(self.auto_start_var.get())
         self._guard_snap_auto_answer = bool(self.auto_answer_var.get())
-        self.guard_thread = threading.Thread(target=self._guard_loop, args=(ps,), daemon=True)
+        # Capture the current run dictionaries before the UI can replace them.
+        from copy import copy
+        worker = copy(self)
+        self.guard_thread = threading.Thread(target=worker._guard_loop, args=(ps, self.guard_stop_evt), daemon=True)
         self.guard_thread.start()
         n = len(self.selected_accts())
         if n > 1:
-            self.log(f'守护已开启：{n} 个账号依次轮询。', 'head')
+            self.log(f'正在查询 {n} 个账号的状态。', 'head')
 
-    def _guard_once(self, base):
+    def _guard_once(self, base, stop):
         """一次守护周期：复查 + 按开关自动续报；到点自动开考（承诺→人脸→开考）。"""
         q = self.q
+        def checked_run(*args, **kwargs):
+            if stop.is_set():
+                raise InterruptedError()
+            result = run_runner(*args, **kwargs)
+            if stop.is_set():
+                raise InterruptedError()
+            return result
         phone = base.get('phone') or ''
         prefix = f'[{phone}] ' if base.get('_multi') else ''
         def post(msg):
-            q.put(('guard', '', time.strftime('%H:%M:%S') + '  ' + prefix + msg))
+            q.put(('guard', '', time.strftime('%H:%M:%S') + '  ' + prefix + msg, stop))
         def setst(text, pct=0, color=None):
-            q.put(('acct', phone, (text, pct, color)))
+            q.put(('acct', phone, (text, pct, color), stop))
         # 0) 安全校验：这个 roomId 必须是该账号自己列表里的考场，否则不碰
         rid0 = str(base.get('roomId') or '')
         own = [str(e.get('roomId')) for e in self.acct_exams.get(phone, [])]
-        if own and rid0 and rid0 not in own:
+        if not rid0 or (own and rid0 not in own):
             post(f"该账号已不包含考场 {rid0}（可能换了考场），请重新「刷新考场」")
             return
         # 自动开考开关（线程里不碰 tkinter 变量：用 _guard_loop 快照的 base['_auto_start']）
@@ -2404,18 +2349,23 @@ class App:
         # 已答完全部题目 → 不再发任何请求（避免干扰客户手机端正常登录/作答）
         if getattr(self, '_guard_done', {}).get(phone):
             return
-        # 1) 复查考场状态（do_status 在 open 时会调 exam_start → 相当于“到点开考”）
-        st = run_runner({**base, 'action': 'status'}, timeout=90)
+        # 状态查询只读。
+        st = checked_run({**base, 'action': 'status'}, timeout=90)
         if not st.get('ok'):
             post(f"状态复查失败：{st.get('error') or st.get('msg')}")
             return
         # 全部答完（已开考且服务端已存答案数 >= 总题数）→ 收工，停止轮询
         if st.get('allAnswered'):
-            self._guard_done = getattr(self, '_guard_done', {})
             self._guard_done[phone] = True
             post(f"全部题目已答完（{st.get('filledAnswers')}/{st.get('totalQuestions')}），守护停止对该账号发请求，不再干扰其他端登录")
             setst(f"✅ 已答完 {st.get('filledAnswers')}/{st.get('totalQuestions')}", 100, GREEN)
-            self.q.put(('guard_done', phone, ''))
+            self.q.put(('guard_done', phone, '', stop))
+            return
+        if st.get('phase') not in ('before', 'open', 'after'):
+            setst('时间未确认，暂停操作', 0, AMBER)
+            return
+        if st.get('phase') == 'open' and st.get('examStarted') is None:
+            setst('仅查询进度，开考状态未确认', 0, AMBER)
             return
         if st.get('phase') == 'before':
             # 未开考：提示倒计时（变化才打一行）；到点前先预签承诺/预报名人脸
@@ -2427,26 +2377,27 @@ class App:
                 seen[phone] = cd
                 post(f"考试未开始：{cd}（{st.get('note') or ''}）")
             setst('等待开考 ' + (cd or ''), 0, TEXT2)
-            if want_auto:
+            if want_auto and st.get('examStarted') is True:
                 face_b = str(st.get('faceState'))
                 promise_b = str(st.get('promiseState'))
                 if promise_b != '1':
-                    r = run_runner({**base, 'action': 'promise'}, timeout=90)
+                    r = checked_run({**base, 'action': 'promise'}, timeout=90)
                     post(f"自动开考·预签承诺：{'成功' if r.get('ok') else '失败 ' + str(r.get('error') or r.get('msg'))}")
                 if face_b != '1':
                     fp = {**base, 'action': 'face'}
                     if base.get('_face_image'):
                         fp['faceImage'] = base['_face_image']
                     fp['faceVerify'] = bool(base.get('_face_verify'))
-                    r = run_runner(fp, timeout=120)
+                    r = checked_run(fp, timeout=120)
                     post(f"自动开考·预报名人脸：{'成功' if r.get('ok') else '失败 ' + str(r.get('error') or r.get('note'))}")
             return
         seen = getattr(self, '_guard_cd_seen', None)
         if seen is not None:
             seen.pop(phone, None)
         if st.get('phase') == 'after':
-            post('考试已结束，守护无事可做')
-            return
+            setst('已结束，停止查询', 0, TEXT2)
+            q.put(('guard_end', phone, '', stop))
+            return 'ended'
         face = str(st.get('faceState'))
         promise = str(st.get('promiseState'))
         left = st.get('leftMinutes')
@@ -2454,19 +2405,19 @@ class App:
         if want_auto:
             started_now = False
             setst('开考准备…', 3, ACCENT)
-            # do_status 在 phase=open 时会调 exam_start；这里再显式确认开考（幂等）
+            # 不能根据未知状态推断是否已经开考。
             if not st.get('examStarted'):
                 if promise != '1':
-                    r = run_runner({**base, 'action': 'promise'}, timeout=90)
+                    r = checked_run({**base, 'action': 'promise'}, timeout=90)
                     post(f"自动开考·承诺：{'成功' if r.get('ok') else '失败 ' + str(r.get('error') or r.get('msg'))}")
                 if face != '1':
                     fp = {**base, 'action': 'face'}
                     if base.get('_face_image'):
                         fp['faceImage'] = base['_face_image']
                     fp['faceVerify'] = bool(base.get('_face_verify'))
-                    r = run_runner(fp, timeout=120)
+                    r = checked_run(fp, timeout=120)
                     post(f"自动开考·人脸：{'成功' if r.get('ok') else '失败 ' + str(r.get('error') or r.get('note'))}")
-                r = run_runner({**base, 'action': 'start'}, timeout=90)
+                r = checked_run({**base, 'action': 'start'}, timeout=90)
                 if r.get('ok'):
                     started_now = True
                     post(f"自动开考成功：已开考（剩余 {r.get('leftMinutes')} 分钟）")
@@ -2482,20 +2433,20 @@ class App:
                     post(f"自动开考：已开考（剩余 {left} 分钟）")
             # 已开考且勾了自动答题：没答完就继续答（断点续跑，已存的题跳过）
             if want_auto and auto_answer:
-                ar = run_runner({**base, 'action': 'answer', 'useLlm': False, 'interval': 0.3}, timeout=420)
+                ar = checked_run({**base, 'action': 'answer', 'useLlm': False, 'interval': 0.3}, timeout=420)
                 if ar.get('ok'):
                     total_q = st.get('totalQuestions') or 0
                     saved_n = ar.get('savedOnServer') or 0
                     post(f"自动答题：写入 {ar.get('written')} 题，服务端已存 {saved_n}/{total_q or '?'} 题")
                     pct = (saved_n / total_q * 100.0) if total_q else 0
                     setst(f"答题中 {saved_n}/{total_q or '?'}", pct, ACCENT)
-                    if total_q and saved_n >= total_q:
+                    if ar.get('allAnswered') is True:
                         self._guard_done = getattr(self, '_guard_done', {})
                         self._guard_done[phone] = True
                         self._guard_stall.pop(phone, None)
                         post(f"全部题目已答完（{saved_n}/{total_q}），守护停止对该账号发请求，不再干扰其他端登录")
                         setst(f"✅ 已答完 {saved_n}/{total_q}", 100, GREEN)
-                        self.q.put(('guard_done', phone, ''))
+                        self.q.put(('guard_done', phone, '', stop))
                         return
                     # 无进展保护：连续 3 轮答案数没涨 → 有题实在答不了，停止重试，避免一直打扰服务器
                     prev_n = self._guard_stall.get(phone)
@@ -2509,7 +2460,7 @@ class App:
                     if stall >= 3:
                         self._guard_done[phone] = True
                         post(f"仍有 {total_q - saved_n} 题答不上（连续 3 轮无进展），停止对该账号的请求；剩余题目请人工处理")
-                        self.q.put(('guard_done', phone, ''))
+                        self.q.put(('guard_done', phone, '', stop))
                         return
                     post(f'还没答完，下一轮继续补答（断点续跑，已存 {saved_n}/{total_q}）')
                 else:
@@ -2517,7 +2468,7 @@ class App:
             # 已开考 → 走后续承诺/人脸/定位/心跳续报
         # 3) 承诺未签 → 自动补签
         if promise != '1':
-            r = run_runner({**base, 'action': 'promise'}, timeout=90)
+            r = checked_run({**base, 'action': 'promise'}, timeout=90)
             post(f"承诺未签，自动补签：{'成功' if r.get('ok') else '失败 ' + str(r.get('error'))}")
         # 4) 人脸未过 → 自动续报 face_compare
         if face != '1':
@@ -2525,7 +2476,7 @@ class App:
             if base.get('_face_image'):
                 fp['faceImage'] = base['_face_image']
             fp['faceVerify'] = bool(base.get('_face_verify'))
-            r = run_runner(fp, timeout=120)
+            r = checked_run(fp, timeout=120)
             if r.get('ok'):
                 post(f"人脸未通过，已上报（{'照片验证' if fp['faceVerify'] else '无照片绕过'}）")
             else:
@@ -2537,20 +2488,20 @@ class App:
             args = self._loc_args(str(rid), phone)
             payload = {**base, 'action': 'location', 'geocode': True}
             payload.update(args or {})
-            r = run_runner(payload, timeout=90)
+            r = checked_run(payload, timeout=90)
             post(f"定位续报：{'成功' if r.get('ok') else '失败 ' + str(r.get('error') or r.get('msg'))}")
         # 6) 开考后：抓拍开关开启时上报 face_capture 心跳
         conf = self.room_location.get(str(rid)) or {}
         if left is not None and left > 0 and str(conf.get('capture')) == '1':
-            r = run_runner({**base, 'action': 'userlog', 'actionType': 'face_capture',
+            r = checked_run({**base, 'action': 'userlog', 'actionType': 'face_capture',
                             'status': 0, 'content': ''}, timeout=90)
             post(f"抓拍日志：{'已上报' if r.get('ok') else '失败 ' + str(r.get('error'))}")
         # 7) 心跳：screen_in 表示仍在考试界面
-        run_runner({**base, 'action': 'userlog', 'actionType': 'screen_in',
+        checked_run({**base, 'action': 'userlog', 'actionType': 'screen_in',
                     'status': 0, 'content': ''}, timeout=60)
         post(f"守护周期完成（剩余 {left} 分钟）")
 
-    def _guard_loop(self, bases):
+    def _guard_loop(self, bases, stop):
         if isinstance(bases, dict):
             bases = [bases]
         # 线程里不碰 tkinter 变量：提前快照 是否多账号 + 每账号的人脸设置
@@ -2570,20 +2521,25 @@ class App:
         def acct_worker(base):
             ph = base.get('phone', '')
             fail_streak = 0
-            while self.guard_on and not self.guard_stop_evt.is_set():
+            while self.guard_on and not stop.is_set():
                 try:
-                    self._guard_once(base)
+                    if self._guard_once(base, stop) == 'ended':
+                        break
+                    if stop.is_set():
+                        return
                     if fail_streak:
-                        self.q.put(('guard', '', f'[{ph}] 网络恢复，守护继续'))
+                        self.q.put(('guard', '', f'[{ph}] 网络恢复，守护继续', stop))
                     fail_streak = 0
+                except InterruptedError:
+                    return
                 except Exception as e:
                     fail_streak += 1
-                    self.q.put(('guard', '', f'守护异常（{ph}，连续第 {fail_streak} 次）：{type(e).__name__}: {e}'))
+                    self.q.put(('guard', '', f'守护异常（{ph}，连续第 {fail_streak} 次）：{type(e).__name__}: {e}', stop))
                 if getattr(self, '_guard_done', {}).get(ph):
                     break
                 # 连续失败时单账号自己拉长间隔，其他账号照常
                 wait = 8 if fail_streak == 0 else min(8 + fail_streak * 4, 40)
-                self.guard_stop_evt.wait(wait)
+                stop.wait(wait)
 
         threads = [threading.Thread(target=acct_worker, args=(b,), daemon=True) for b in bases]
         for t in threads:

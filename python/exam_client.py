@@ -25,6 +25,7 @@ import threading
 import time
 
 import requests
+from session_store import update_sessions
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -58,6 +59,10 @@ class ExamError(RuntimeError):
     pass
 
 
+class OutcomeUnknown(ExamError):
+    """A write may already have taken effect."""
+
+
 class NetworkError(ExamError):
     """网络层失败（超时、TLS EOF、连接被拒），调用方可以重试。"""
     pass
@@ -70,63 +75,6 @@ def _backoff(i):
     """第 i 次重试前等多久：指数退避 + 随机抖动。"""
     base = RETRY_BACKOFF[min(i, len(RETRY_BACKOFF) - 1)]
     return base * (0.7 + random.random() * 0.6)
-
-
-def _atomic_write_json(path, data):
-    """写 JSON：先写临时文件再 os.replace，避免多进程并发写出半截文件。"""
-    tmp = f'{path}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
-
-
-def _file_lock(path, timeout=10):
-    """跨进程文件锁（Windows msvcrt / POSIX fcntl）。返回可关闭的锁对象。"""
-    lock_path = path + '.lock'
-    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    fh = open(lock_path, 'a+b')
-    try:
-        fh.seek(0, os.SEEK_END)
-        if fh.tell() == 0:
-            fh.write(b'0')   # msvcrt.locking 要锁真实存在的字节
-            fh.flush()
-    except Exception:
-        pass
-    deadline = time.time() + timeout
-    while True:
-        try:
-            if os.name == 'nt':
-                import msvcrt
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fh
-        except Exception:
-            if time.time() > deadline:
-                fh.close()
-                return None
-            time.sleep(0.05)
-
-
-def _file_unlock(fh):
-    if not fh:
-        return
-    try:
-        if os.name == 'nt':
-            import msvcrt
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except Exception:
-        pass
-    try:
-        fh.close()
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------- 加解密
@@ -200,51 +148,16 @@ class ExamClient:
         """写 token 缓存。多账号/多进程同时写时串行化 + 原子替换，避免互相覆盖。"""
         if not self.use_cache:
             return
-        fh = _file_lock(SESSION_FILE)
-        try:
-            with _CACHE_LOCK:
-                data = {}
-                if os.path.exists(SESSION_FILE):
-                    try:
-                        with open(SESSION_FILE, encoding='utf-8') as f:
-                            data = json.load(f)
-                        if not isinstance(data, dict):
-                            data = {}
-                    except Exception:
-                        data = {}
-                data[self._cache_key()] = {
-                    'token': token,
-                    'expire_at': time.time() + ttl,
-                    'phone': self.phone,
-                    'device_id': self.device_id,
-                    'saved_at': time.strftime('%Y-%m-%d %H:%M:%S'),
-                }
-                os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
-                _atomic_write_json(SESSION_FILE, data)
-        except Exception:
-            pass
-        finally:
-            _file_unlock(fh)
+        entry = {
+            'token': token, 'expire_at': time.time() + ttl,
+            'phone': self.phone, 'device_id': self.device_id,
+            'saved_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+        }
+        return update_sessions(SESSION_FILE, lambda data: data.update({self._cache_key(): entry}))
 
     def _drop_cache(self):
-        """删掉这个账号的缓存 token。token 被服务端判过期时必须调，否则下次还会用旧的。"""
-        if not self.use_cache:
-            return
-        fh = _file_lock(SESSION_FILE)
-        try:
-            with _CACHE_LOCK:
-                if not os.path.exists(SESSION_FILE):
-                    return
-                with open(SESSION_FILE, encoding='utf-8') as f:
-                    data = json.load(f)
-                if not isinstance(data, dict):
-                    return
-                data.pop(self._cache_key(), None)
-                _atomic_write_json(SESSION_FILE, data)
-        except Exception:
-            pass
-        finally:
-            _file_unlock(fh)
+        if self.use_cache:
+            return update_sessions(SESSION_FILE, lambda data: data.pop(self._cache_key(), None))
 
     def login(self, force=False, retries=None):
         """登录拿 token。网络抖动（ConnectTimeout/SSL EOF）自动退避重试；
@@ -273,8 +186,8 @@ class ExamClient:
                 )
                 try:
                     j = r.json()
-                except Exception:
-                    raise NetworkError(f'登录返回非 JSON：HTTP {r.status_code} {r.text[:200]}')
+                except ValueError as exc:
+                    raise ExamError(f'登录返回非 JSON：HTTP {r.status_code}') from exc
                 tok = j.get('access_token')
                 if not tok:
                     # 密码错/账号不存在这类是业务错误，重试没用
@@ -285,7 +198,7 @@ class ExamClient:
                 return tok
             except ExamError:
                 raise
-            except Exception as e:
+            except requests.RequestException as e:
                 last = e
                 if i + 1 < n and time.time() - t0 < NETWORK_BUDGET:
                     time.sleep(_backoff(i))
@@ -326,17 +239,14 @@ class ExamClient:
         return isinstance(data, str) and 'invalid token' in data.lower()
 
     def _request(self, method, path, retries=None, **kw):
-        """发请求。三件事都在这层处理：
-
-        1. 网络抖动（ConnectTimeout / SSL EOF）→ 退避重试，最多 MAX_RETRIES 次
-        2. token 失效 → 强制重登一次再发（只一次，防死循环）
-        3. 重试用尽 → 抛 NetworkError（调用方可继续重试）
-        """
+        """Only reads may be retried automatically."""
         url = path if path.startswith('http') else ADM_BASE + path
         last = None
         relogged = 0
         n = MAX_RETRIES if retries is None else max(1, int(retries))
-        t0 = time.time()
+        if method != 'GET':
+            n = 1
+        t0 = time.monotonic()
         for i in range(n):
             try:
                 if method == 'GET':
@@ -347,8 +257,14 @@ class ExamClient:
                                     timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), **kw)
                 try:
                     body = r.json()
-                except Exception:
-                    raise ExamError(f'返回非 JSON：HTTP {r.status_code} {r.text[:200]}')
+                except ValueError as exc:
+                    error = ExamError if method == 'GET' else OutcomeUnknown
+                    raise error(f'无法确认响应：HTTP {r.status_code}') from exc
+                if method != 'GET' and r.status_code >= 500:
+                    raise OutcomeUnknown('服务异常，写入结果未确认')
+                if not isinstance(body, dict):
+                    error = ExamError if method == 'GET' else OutcomeUnknown
+                    raise error('接口响应格式异常')
 
                 # token 过期：清缓存、重登、立刻重发（最多 RELOGIN_LIMIT 次）
                 if self._is_token_expired(body):
@@ -356,18 +272,22 @@ class ExamClient:
                         raise ExamError(f'{path}：重新登录后 token 仍被拒（{body.get("msg")}）')
                     relogged += 1
                     self._drop_cache()
+                    if method != 'GET':
+                        raise ExamError('会话已过期，本次操作未自动重发')
                     self.login(force=True)
                     continue
                 return body
             except ExamError:
                 raise
-            except Exception as e:
+            except requests.RequestException as e:
+                if method != 'GET':
+                    raise OutcomeUnknown('无法确认写入结果，请人工核对') from e
                 last = e
-                if i + 1 < n and time.time() - t0 < NETWORK_BUDGET:
+                if i + 1 < n and time.monotonic() - t0 < NETWORK_BUDGET:
                     time.sleep(_backoff(i))
                 else:
                     break
-        raise NetworkError(f'{path} 请求失败（{i + 1} 次尝试，{round(time.time() - t0)}s）：{str(last)[:200]}')
+        raise NetworkError(f'{path} 请求失败（{i + 1} 次尝试，{round(time.monotonic() - t0)}s）：{str(last)[:200]}')
 
     def get(self, path, **kw):
         return self._request('GET', path, **kw)
@@ -438,8 +358,12 @@ class ExamClient:
 
     def answer_list(self, room_user_paper_id):
         resp = self.get(f'/api/v2/examAnswer/list/{room_user_paper_id}')
+        if not self.ok(resp):
+            raise ExamError('无法确认已有记录')
         data = self.payload(resp)
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list) or any(not isinstance(x, dict) for x in data):
+            raise ExamError('已有记录格式异常')
+        return data
 
     def save_answer(self, room_user_paper_id, room_id, index, question_uuid,
                     content=None, content_array=None):

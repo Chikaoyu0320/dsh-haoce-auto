@@ -36,3 +36,4 @@ gui/*.png
 
 node_modules/
 .DS_Store
+python/.session-*

@@ -37,7 +37,7 @@ except Exception:
     pass
 
 from exam_bank import find_bank_entry, resolve_question
-from exam_client import ExamClient, ExamError
+from exam_client import ExamClient, ExamError, OutcomeUnknown
 
 LOG = []
 
@@ -221,7 +221,7 @@ def do_select(cli, cfg):
     }
 
 
-def _exam_time_state(info):
+def _exam_time_state(info, now=None):
     """按考场开始/结束时间（服务器给的字符串，北京时间）判断当前是否在考试窗口内。
 
     返回 (state, seconds_to_start, seconds_to_end, detail)
@@ -232,14 +232,17 @@ def _exam_time_state(info):
     if not st or not et:
         return 'unknown', None, None, '考场没有 startTime/endTime'
     try:
-        from datetime import datetime
+        from datetime import datetime, timezone, timedelta
         fmt = '%Y-%m-%d %H:%M:%S'
         t0 = datetime.strptime(st, fmt)
         t1 = datetime.strptime(et, fmt)
-        now = datetime.now()
+        if t1 <= t0:
+            return 'unknown', None, None, '考试时间范围无效'
+        if now is None:
+            now = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
         if now < t0:
             return 'before', int((t0 - now).total_seconds()), int((t1 - now).total_seconds()), f'考试尚未开始（{st} 开考）'
-        if now > t1:
+        if now >= t1:
             return 'after', 0, -int((now - t1).total_seconds()), f'考试已结束（{et} 结束）'
         return 'open', 0, int((t1 - now).total_seconds()), f'考试进行中（{st} ~ {et}）'
     except Exception as e:
@@ -262,6 +265,8 @@ def _guard_exam_open(cli, data, cfg):
             'leftSign': False,
             'note': '服务端还没到开考时间；此时调开考会返回 20000，答题会返回 20004。到点后再执行。',
         }
+    if state == 'unknown':
+        return {'ok': False, 'blocked': True, 'code': 'STATE_UNKNOWN', 'msg': detail}
     if state == 'after':
         return {
             'ok': False, 'blocked': True, 'code': 'EXAM_ENDED',
@@ -743,56 +748,34 @@ def do_status(cli, cfg):
     conf = (data.get('room') or {}).get('config') or {}
     info = (data.get('room') or {}).get('info') or {}
     state, to_start, to_end, detail = _exam_time_state(info)
-    if state == 'before':
-        # 未到开考时间：不要去调 exam_start（会报 20000），直接返回倒计时
-        h, rem = divmod(to_start or 0, 3600); m, sec = divmod(rem, 60)
-        return {
-            'ok': True, 'phase': 'before', 'examStarted': False,
-            'roomId': room_id, 'roomUserPaperId': paper_id,
-            'roomName': info.get('name'), 'startTime': info.get('startTime'), 'endTime': info.get('endTime'),
-            'countdown': f'{h} 小时 {m} 分 {sec} 秒后开考' if h else f'{m} 分 {sec} 秒后开考',
-            'secondsToStart': to_start, 'secondsToEnd': to_end,
-            'faceState': up.get('faceState'), 'promiseState': up.get('promiseState'),
-            'usedMinutes': 0.0, 'leftMinutes': 0.0, 'submitMinLimit': conf.get('submitMinLimit'),
-            'canSubmit': False, 'savedAnswers': 0, 'filledAnswers': 0,
-            'totalQuestions': int((up.get('paper') or {}).get('questionCount') or 0),
-            'allAnswered': False,
-            'note': detail + '，暂不能开考/答题。',
-        }
-    try:
-        st = cli.exam_start(paper_id)
-    except ExamError as e:
-        if '20000' in str(e) or '未开始' in str(e) or '20004' in str(e):
-            return {'ok': False, 'blocked': True, 'phase': state,
-                    'roomId': room_id, 'roomUserPaperId': paper_id,
-                    'msg': str(e)[:200], 'note': '服务端状态：' + str(e)[:120]}
-        raise
-    used = st.get('deductTime', 0)
-    limit = st.get('timeLimit', 0)
-    need = int(conf.get('submitMinLimit') or 0) * 60
-    saved = cli.answer_list(paper_id)
-    filled = [x for x in saved if x.get('content') or x.get('contentArray')]
-    total_q = int((up.get('paper') or {}).get('questionCount') or 0)
-    all_answered = bool(total_q and len(filled) >= total_q)
-    return {
-        'ok': True,
-        'phase': state, 'examStarted': True,
-        'startTime': info.get('startTime'), 'endTime': info.get('endTime'),
-        'roomId': room_id,
-        'roomUserPaperId': paper_id,
-        'faceState': up.get('faceState'),
-        'promiseState': up.get('promiseState'),
-        'remainingTimes': up.get('remainingTimes'),
-        'usedMinutes': round(used / 60, 1),
-        'leftMinutes': round((limit - used) / 60, 1),
-        'submitMinLimit': conf.get('submitMinLimit'),
-        'secondsToSubmit': max(0, need - used),
-        'canSubmit': used >= need,
-        'savedAnswers': len(saved),
-        'filledAnswers': len(filled),
-        'totalQuestions': total_q,
-        'allAnswered': all_answered,
+    # Reading status must never start the exam to obtain a timer.
+    result = {
+        'ok': True, 'phase': state, 'examStarted': False if state == 'before' else None,
+        'roomId': room_id, 'roomUserPaperId': paper_id,
+        'roomName': info.get('name'), 'startTime': info.get('startTime'), 'endTime': info.get('endTime'),
+        'secondsToStart': to_start, 'secondsToEnd': to_end, 'note': detail,
+        'faceState': up.get('faceState'), 'promiseState': up.get('promiseState'),
+        'remainingTimes': up.get('remainingTimes'), 'submitMinLimit': conf.get('submitMinLimit'),
+        'usedMinutes': None, 'leftMinutes': None, 'secondsToSubmit': None,
+        'canSubmit': False, 'eligibilityKnown': False,
+        'totalQuestions': int((up.get('paper') or {}).get('questionCount') or 0),
+        'savedAnswers': None, 'filledAnswers': None, 'allAnswered': False,
     }
+    if state == 'before':
+        h, rem = divmod(to_start, 3600)
+        m, sec = divmod(rem, 60)
+        result['countdown'] = f'{h} 小时 {m} 分 {sec} 秒后开考'
+    elif state == 'open' and paper_id:
+        result.update(record_summary(cli.answer_list(paper_id), result['totalQuestions']))
+    return result
+
+
+def record_summary(saved, total):
+    filled = sum(bool(row.get('content') or row.get('contentArray')) for row in saved)
+    keys = [row.get('index', row.get('questionIndex')) for row in saved]
+    unique = all(k is not None and str(k).strip() for k in keys) and len(set(map(str, keys))) == len(keys)
+    return {'savedAnswers': len(saved), 'filledAnswers': filled,
+            'allAnswered': bool(total > 0 and unique and filled == len(saved) == total)}
 
 
 # ================================================================ LLM 兜底（DSH 宿主 llm 桥接）
@@ -960,8 +943,9 @@ def do_answer(cli, cfg):
                     already[idx] = True
             if already:
                 log(f'服务端已有 {len(already)} 题答案，将跳过不重写')
-        except Exception as e:
-            log(f'读取已存答案失败（不影响继续答题）：{e}')
+        except ExamError:
+            return {'ok': False, 'blocked': True, 'code': 'STATE_UNKNOWN',
+                    'reason': '无法确认已有记录，已停止写入，请人工核对'}
     resumed = []
     use_llm = cfg.get('useLlm')
     if use_llm is None:
@@ -1110,6 +1094,7 @@ def do_answer(cli, cfg):
         'resumedAlreadySaved': len(resumed),
         'resumedIndexes': resumed,
         'savedOnServer': len(saved),
+        **record_summary(saved, len(questions)),
         'plan': plan,
         'note': '未交卷。交卷由人来做。',
     }
@@ -1128,9 +1113,17 @@ def do_submit(cli, cfg):
     up = data.get('userPaper') or {}
     paper_id = up.get('roomUserPaperId')
     conf = (data.get('room') or {}).get('config') or {}
+    blocked = _guard_exam_open(cli, data, cfg)
+    if blocked:
+        return blocked
+    minimum = str(conf.get('submitMinLimit', ''))
+    if not paper_id or not minimum.isascii() or not minimum.isdigit():
+        return {'ok': False, 'blocked': True, 'reason': '无法确认交卷门槛'}
+    need = int(minimum) * 60
     st = cli.exam_start(paper_id)
-    need = int(conf.get('submitMinLimit') or 0) * 60
-    used = st.get('deductTime', 0)
+    used = st.get('deductTime')
+    if type(used) not in (float, int) or not 0 <= used < float('inf') or need < 0:
+        return {'ok': False, 'blocked': True, 'reason': '无法确认计时，未交卷'}
     if used < need:
         return {
             'ok': False,
@@ -1203,11 +1196,12 @@ def main():
     try:
         if action not in ACTIONS:
             raise ExamError(f'未知 action：{action}，可选 {sorted(ACTIONS)}')
-        # 网络松手：整个动作因网络失败（NetworkError）时再重跑，指数退避。
+        # 只读查询可以重试。写入动作不能重复执行。
         # 账号密码错/业务错误（ExamError 非网络）不重跑。
         # 重试次数：cfg.networkRetries（默认 2 → 共尝试 3 次），失败后等 2 秒、4 秒。
         from exam_client import NetworkError
         n_net = int(cfg.get('networkRetries', 2) if cfg.get('networkRetries') is not None else 2)
+        n_net = max(0, min(n_net, 2)) if action in ('list', 'select', 'status', 'whoami') else 0
         last_err = None
         for attempt in range(n_net + 1):
             try:
@@ -1231,6 +1225,9 @@ def main():
         if last_err is not None:
             result = {'ok': False, 'action': action,
                       'error': f'{last_err}（已重试 {n_net} 次）', 'networkError': True}
+    except OutcomeUnknown as e:
+        result = {'ok': False, 'action': action, 'error': str(e), 'outcome': 'unknown',
+                  'code': 'OUTCOME_UNKNOWN', 'requiresReview': True, 'retryable': False}
     except ExamError as e:
         result = {'ok': False, 'action': action, 'error': str(e)}
     except Exception as e:
